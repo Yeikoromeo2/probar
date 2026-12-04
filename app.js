@@ -349,7 +349,7 @@
   // ---------------- Acciones ----------------
   function setMe(name) {
     if (S.pending.size && norm(name) !== norm(S.me)) {
-      toast('Aplica o descarta tus cambios antes de cambiar de nombre', true); return;
+      toast('Rellena o descarta tus cambios antes de cambiar de nombre', true); return;
     }
     S.me = name; store.set('me', name);
     if (S.data) { if (S.mode === 'mios') recomputeView(); render(); }
@@ -358,18 +358,32 @@
     S.mode = m; store.set('mode', m);
     if (S.data) { recomputeView(); render(); $('#main').scrollTop = 0; }
   }
-  function assign() {
+  // Tomar clientes: se escribe tu nombre en el Excel en ese momento (reserva).
+  async function assign() {
     if (!S.me) { toast('Primero elige tu nombre arriba', true); return; }
+    if (S.applying) return;
     const n = Math.max(1, Math.min(500, parseInt($('#nAsig').value, 10) || 40));
     const free = S.data.rows.filter(isFree);
     if (!free.length) { toast('No quedan clientes libres', true); return; }
     const k = Math.min(n, free.length);
     const start = Math.floor(Math.random() * (free.length - k + 1));
     const pick = free.slice(start, start + k);
-    pick.forEach((r) => stage(r.key, 'ejecutivo', S.me));
-    S.lote = new Set(pick.map((r) => r.key)); store.set('lote', [...S.lote]);
+    const btn = $('#btnAsig'), label = btn.textContent;
+    S.applying = true; btn.disabled = true; btn.textContent = 'Registrando…';
+    try {
+      const res = await B.apply(S.data.sheet, pick.map((r) => ({ key: r.key, id: rawVal(r, 'id'), ch: { ejecutivo: S.me } })), S.me);
+      S.lote = new Set(res.done); store.set('lote', [...S.lote]);
+      let msg = `${res.done.length} clientes registrados con ${S.me} (filas ${pick[0].r} a ${pick[k - 1].r}).`;
+      if (res.taken.length) msg += ` ${res.taken.length} ya los había tomado otro ejecutivo.`;
+      toast(msg, res.taken.length > 0);
+    } catch (e) {
+      toast('No se pudo registrar: ' + (e.message || e), true);
+    } finally {
+      S.applying = false; btn.disabled = false; btn.textContent = label;
+    }
+    const d = await B.load().catch(() => null);
+    if (d) applyData(d);
     setMode('lote');
-    toast(`${k} clientes tomados (filas ${pick[0].r} a ${pick[k - 1].r}). Pulsa Aplicar para reservarlos.`);
   }
   function release(key) {
     S.pending.delete(key); savePending();
@@ -379,7 +393,7 @@
   async function applyAll() {
     if (!S.pending.size || S.applying) return;
     const changes = [...S.pending].map(([key, ch]) => ({ key, id: rawVal(S.byKey.get(key), 'id'), ch }));
-    S.applying = true; $('#btnApply').disabled = true; $('#btnApply').textContent = 'Aplicando…';
+    S.applying = true; $('#btnApply').disabled = true; $('#btnApply').textContent = 'Rellenando…';
     try {
       const res = await B.apply(S.data.sheet, changes, S.me);
       res.done.forEach((k) => S.pending.delete(k));
@@ -393,7 +407,7 @@
     } catch (e) {
       toast('No se guardó: ' + (e.message || e), true);
     } finally {
-      S.applying = false; $('#btnApply').disabled = false; $('#btnApply').textContent = 'Aplicar';
+      S.applying = false; $('#btnApply').disabled = false; $('#btnApply').textContent = 'Rellenar';
     }
     const d = await B.load().catch(() => null);
     if (d) applyData(d); else render();
@@ -415,7 +429,7 @@
       dialog = res.value;
       dialog.addEventHandler(Office.EventType.DialogMessageReceived, onDialogMessage);
       dialog.addEventHandler(Office.EventType.DialogEventReceived, () => { dialog = null; banner(''); });
-      banner('Ventana grande abierta. Marca allí y pulsa Aplicar en esa ventana.');
+      banner('Ventana grande abierta. Marca allí y pulsa Rellenar en esa ventana.');
     });
   }
   function pushToDialog() {
@@ -457,7 +471,7 @@
     $('#stats').innerHTML = S.viewKeys ? `<span>Mostrando <b>${S.viewKeys.length}</b> clientes</span>${S.me ? '' : '<span style="color:var(--warn)">Elige tu nombre para poder rellenar</span>'}` : '';
     const n = S.pending.size;
     $('#applybar').classList.toggle('hidden', !n);
-    $('#pendTxt').textContent = `${n} cliente${n === 1 ? '' : 's'} con cambios sin aplicar`;
+    $('#pendTxt').textContent = `${n} cliente${n === 1 ? '' : 's'} con cambios sin rellenar`;
   }
   function chips(row, field, keys) {
     const cur = canon(field, val(row, field)), nw = isNew(row, field);
