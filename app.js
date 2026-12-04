@@ -1,19 +1,20 @@
 /* Complemento "Gestión de Clientes" para Excel (Office.js)
- * - Modo panel (taskpane): lee/escribe directamente en la hoja.
- * - Modo ventana grande (?mode=dialog): se comunica con el panel por mensajes.
- * - Modo demo: si se abre fuera de Excel, usa datos de ejemplo.
+ * - Eliges tu nombre (marcador): todo lo que rellenes queda con ese ejecutivo.
+ * - Los cambios se acumulan y solo se escriben en el Excel al pulsar "Aplicar".
+ * - Los clientes que ya tienen otro ejecutivo no se muestran.
+ * - "Tomar N clientes libres": elige al azar un bloque casi continuo de filas libres.
+ * - Modo ventana grande (?mode=dialog) y modo demo fuera de Excel.
  */
 (function () {
   'use strict';
 
-  // ---------------- Reglas / listas ----------------
   const LISTS = {
     ejecutivo: ['Harold Sovero', 'Cinthya Sandobal', 'Fiorella Viena', 'Lorena Suncion'],
     estado: ['Pendiente', 'Contactado', 'Oportunidad', 'Cerrado'],
     motivo: ['Precio', 'Crédito', 'Stock', 'Sin demanda', 'Compra en otro distribuidor', 'No responde', 'Datos incorrectos', 'Otro'],
     accion: ['Volver a contactar', 'Enviar cotización', 'Gestionar crédito', 'Validar stock o precio', 'Cerrar seguimiento'],
   };
-  // Encabezados reconocidos (se comparan sin tildes ni mayúsculas)
+  const LABELS = { estado: 'Estado', motivo: 'Motivo', accion: 'Próxima acción' };
   const FIELDS = {
     id: ['customer id', 'customerid', 'id cliente', 'codigo cliente'],
     cliente: ['cliente', 'razon social', 'nombre cliente'],
@@ -28,9 +29,7 @@
     fecha: ['fecha proxima accion', 'fecha de proxima accion'],
     resultado: ['resultado'],
   };
-  const EDITABLE = { ejecutivo: 'list', estado: 'list', motivo: 'list', accion: 'list', fecha: 'date', resultado: 'text' };
-  const PAGE = 300;
-
+  const PAGE = 100;
   const MODE = new URLSearchParams(location.search).get('mode') === 'dialog' ? 'dialog' : 'pane';
 
   // ---------------- Utilidades ----------------
@@ -45,9 +44,8 @@
   function toast(msg, err) {
     const t = $('#toast');
     t.textContent = msg; t.className = 'toast show' + (err ? ' err' : '');
-    clearTimeout(toastT); toastT = setTimeout(() => { t.className = 'toast'; }, err ? 4000 : 1600);
+    clearTimeout(toastT); toastT = setTimeout(() => { t.className = 'toast'; }, err ? 4500 : 2200);
   }
-  // Fechas: serial de Excel <-> yyyy-mm-dd
   const EPOCH = Date.UTC(1899, 11, 30);
   function serialToISO(v) {
     if (v === '' || v == null) return '';
@@ -58,29 +56,38 @@
     m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
     return m ? `${m[1]}-${m[2]}-${m[3]}` : '';
   }
-  function isoToSerial(iso) {
-    const [y, m, d] = iso.split('-').map(Number);
-    return Math.round((Date.UTC(y, m - 1, d) - EPOCH) / 86400000);
-  }
+  const isoToSerial = (iso) => { const [y, m, d] = iso.split('-').map(Number); return Math.round((Date.UTC(y, m - 1, d) - EPOCH) / 86400000); };
+  const isoToDMY = (iso) => iso ? iso.split('-').reverse().join('/') : '';
   function todayISO(add) {
     const d = new Date(); d.setDate(d.getDate() + (add || 0));
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   }
+  // "7" -> día 7 de este mes; "7/1" -> 7 de enero; "7/1/27" o "7/1/2027" completo
+  function parseFecha(txt) {
+    const t = String(txt || '').trim();
+    if (!t) return '';
+    const m = t.match(/^(\d{1,2})(?:\s*[\/\-.]\s*(\d{1,2})(?:\s*[\/\-.]\s*(\d{2,4}))?)?$/);
+    if (!m) return null;
+    const now = new Date();
+    const d = +m[1], mo = m[2] ? +m[2] : now.getMonth() + 1;
+    let y = m[3] ? +m[3] : now.getFullYear();
+    if (y < 100) y += 2000;
+    const dt = new Date(y, mo - 1, d);
+    if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return null;
+    return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
   const fmtNum = (v) => typeof v === 'number' ? v.toLocaleString('es-PE', { maximumFractionDigits: 2 }) : esc(v);
   function fmtCell(field, v) {
     if (field === 'ultimo' && typeof v === 'number' && v > 20000 && v < 80000) {
-      const d = new Date(EPOCH + v * 86400000);
-      return d.toLocaleDateString('es-PE', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+      return new Date(EPOCH + v * 86400000).toLocaleDateString('es-PE', { month: 'short', year: 'numeric', timeZone: 'UTC' });
     }
     return fmtNum(v);
   }
-  // Busca la opción de la lista que coincide sin importar tildes
   function canon(field, v) {
     if (!LISTS[field] || v === '' || v == null) return v == null ? '' : v;
     const n = norm(v);
     return LISTS[field].find((o) => norm(o) === n) || v;
   }
-
   function copyText(text) {
     let ok = false;
     try {
@@ -94,38 +101,50 @@
 
   // ---------------- Estado ----------------
   const S = {
-    data: null,          // {sheet, headerRow, firstCol, headers, cols, rows:[{r,v,key}]}
-    byKey: new Map(),
-    viewKeys: null,      // lista "congelada": no cambia al marcar, solo al cambiar filtros
-    seen: new Set(),
-    view: store.get('view', 'tabla'),
-    f: store.get('filters', { q: '', eje: '', est: '', fecha: '' }),
-    qKey: null,
-    shown: PAGE,
-    pendingRender: false,
+    data: null, byKey: new Map(), viewKeys: null, seen: new Set(),
+    view: store.get('view2', 'lista'),
+    f: store.get('filters2', { q: '', est: '', fecha: '' }),
+    me: store.get('me', ''),
+    pending: new Map(),   // key -> {campo: valor (formato Excel)}
+    qKey: null, shown: PAGE, pendingRender: false, applying: false,
   };
+  const colOf = (f) => S.data && S.data.cols[f];
+  const rawVal = (row, f) => { const c = colOf(f); return c == null ? '' : row.v[c - S.data.firstCol]; };
+  const isNew = (row, f) => { const p = S.pending.get(row.key); return !!p && f in p; };
+  const val = (row, f) => isNew(row, f) ? S.pending.get(row.key)[f] : rawVal(row, f);
+  const ownerOf = (row) => norm(val(row, 'ejecutivo'));
+  const isMine = (row) => !!S.me && ownerOf(row) === norm(S.me);
+  const isFree = (row) => !norm(rawVal(row, 'ejecutivo')) && !isNew(row, 'ejecutivo');
 
-  const colOf = (field) => S.data && S.data.cols[field];
-  function val(row, field) { const c = colOf(field); return c == null ? '' : row.v[c - S.data.firstCol]; }
-  function setVal(row, field, v) { const c = colOf(field); if (c != null) row.v[c - S.data.firstCol] = v; }
+  function savePending() { if (S.data) store.set('pend.' + S.data.sheet, [...S.pending]); }
+  function loadPending() {
+    const arr = store.get('pend.' + S.data.sheet, []);
+    S.pending = new Map(Array.isArray(arr) ? arr : []);
+    for (const k of [...S.pending.keys()]) if (!S.byKey.has(k)) S.pending.delete(k);
+  }
 
-  // Construye el modelo a partir de los valores de la hoja
+  function stage(key, field, value) {
+    const row = S.byKey.get(key); if (!row) return;
+    const p = Object.assign({}, S.pending.get(key));
+    if (value === rawVal(row, field) || (value === '' && (rawVal(row, field) === '' || rawVal(row, field) == null))) delete p[field];
+    else p[field] = value;
+    // Todo lo que rellenas queda con tu nombre (si la fila está libre)
+    if (field !== 'ejecutivo' && S.me && !norm(rawVal(row, 'ejecutivo'))) p.ejecutivo = S.me;
+    if (Object.keys(p).length) S.pending.set(key, p); else S.pending.delete(key);
+    savePending();
+  }
+
   function buildData(sheet, values, rowIndex, colIndex) {
-    let hr = -1, cols = {};
+    let hr = -1; const cols = {};
     for (let i = 0; i < Math.min(values.length, 15) && hr < 0; i++) {
       const hs = values[i].map(norm);
       if (hs.some((h) => FIELDS.id.includes(h))) {
         hr = i;
-        for (const f in FIELDS) {
-          const j = hs.findIndex((h) => FIELDS[f].includes(h));
-          if (j >= 0) cols[f] = colIndex + j;
-        }
+        for (const f in FIELDS) { const j = hs.findIndex((h) => FIELDS[f].includes(h)); if (j >= 0) cols[f] = colIndex + j; }
       }
     }
     if (hr < 0) return null;
-    const headers = values[hr].map((h) => String(h));
-    const rows = [];
-    const counts = {};
+    const rows = [], counts = {};
     for (let i = hr + 1; i < values.length; i++) {
       const v = values[i];
       if (v.every((x) => x === '' || x == null)) continue;
@@ -133,12 +152,32 @@
       counts[id] = (counts[id] || 0) + 1;
       rows.push({ r: rowIndex + i + 1, v, key: id ? id + '#' + counts[id] : 'fila' + (rowIndex + i + 1) });
     }
-    return { sheet, headerRow: rowIndex + hr + 1, firstCol: colIndex, headers, cols, rows };
+    return { sheet, headerRow: rowIndex + hr + 1, firstCol: colIndex, headers: values[hr].map(String), cols, rows };
+  }
+
+  // Escribe un lote de cambios sobre datos recién leídos. Devuelve {done, taken, missing}
+  function planWrites(d, changes, me) {
+    const byKey = new Map(d.rows.map((r) => [r.key, r]));
+    const out = { writes: [], done: [], taken: [], missing: [] };
+    for (const c of changes) {
+      const row = byKey.get(c.key);
+      if (!row || String(row.v[d.cols.id - d.firstCol]) !== String(c.id)) { out.missing.push(c.id); continue; }
+      const curOwner = d.cols.ejecutivo != null ? norm(row.v[d.cols.ejecutivo - d.firstCol]) : '';
+      const wantOwner = c.ch.ejecutivo != null ? norm(c.ch.ejecutivo) : curOwner;
+      if (curOwner && wantOwner !== curOwner && c.ch.ejecutivo != null) { out.taken.push(c.id); continue; }
+      if (curOwner && me && curOwner !== norm(me) && c.ch.ejecutivo == null) { out.taken.push(c.id); continue; }
+      for (const f in c.ch) {
+        if (d.cols[f] == null) continue;
+        out.writes.push({ r: row.r, c: d.cols[f], v: c.ch[f], date: f === 'fecha' });
+      }
+      out.done.push(c.key);
+    }
+    return out;
   }
 
   // ---------------- Backends ----------------
   const ExcelBackend = {
-    registered: null,
+    registered: null, wbEvents: false,
     async load() {
       return Excel.run(async (ctx) => {
         const wss = ctx.workbook.worksheets; wss.load('items/name');
@@ -155,61 +194,39 @@
           const d = buildData(name, ur.values, ur.rowIndex, ur.columnIndex);
           if (d) {
             store.set('sheet', name);
-            if (!this.wbEvents) {
-              wss.onActivated.add(onSheetChanged);
-              this.wbEvents = true;
-            }
-            if (this.registered !== name) {
-              ws.onChanged.add(onSheetChanged);
-              await ctx.sync();
-              this.registered = name;
-            }
+            if (!this.wbEvents) { wss.onActivated.add(onSheetChanged); this.wbEvents = true; }
+            if (this.registered !== name) { ws.onChanged.add(onSheetChanged); this.registered = name; }
+            await ctx.sync();
             return d;
           }
         }
-        throw new Error('No encontré una hoja con la columna "Customer ID".');
+        throw new Error('No encontré una hoja con la columna "Customer ID". Abre la hoja de clientes y pulsa ⟳.');
       });
     },
-    async write(row, col, value, isDate, expectedId) {
+    async apply(sheet, changes, me) {
       return Excel.run(async (ctx) => {
-        const ws = ctx.workbook.worksheets.getItem(S.data.sheet);
-        const idc = ws.getCell(row - 1, S.data.cols.id); idc.load('values');
+        const ws = ctx.workbook.worksheets.getItem(sheet);
+        const ur = ws.getUsedRangeOrNullObject(true);
+        ur.load('values,rowIndex,columnIndex');
         await ctx.sync();
-        if (String(idc.values[0][0]) !== String(expectedId)) return { ok: false, moved: true };
-        const c = ws.getCell(row - 1, col);
-        if (isDate && value !== '') c.numberFormat = [['dd/mm/yyyy']];
-        c.values = [[value]];
-        await ctx.sync();
-        return { ok: true };
-      });
-    },
-    async applyValidation() {
-      return Excel.run(async (ctx) => {
-        const ws = ctx.workbook.worksheets.getItem(S.data.sheet);
-        const start = S.data.headerRow; // fila siguiente al encabezado (0-based)
-        const n = Math.max(5000, S.data.rows.length + 2000);
-        for (const f of ['ejecutivo', 'estado', 'motivo', 'accion']) {
-          if (colOf(f) == null) continue;
-          const rg = ws.getRangeByIndexes(start, colOf(f), n, 1);
-          rg.dataValidation.clear();
-          rg.dataValidation.rule = { list: { inCellDropDown: true, source: LISTS[f].join(',') } };
-          rg.dataValidation.errorAlert = { showAlert: true, style: 'Stop', title: 'Valor no válido', message: 'Elige un valor de la lista.' };
-        }
-        if (colOf('fecha') != null) {
-          const rg = ws.getRangeByIndexes(start, colOf('fecha'), n, 1);
-          rg.numberFormat = Array.from({ length: n }, () => ['dd/mm/yyyy']);
+        if (ur.isNullObject) throw new Error('La hoja está vacía');
+        const d = buildData(sheet, ur.values, ur.rowIndex, ur.columnIndex);
+        if (!d) throw new Error('No encontré la columna Customer ID');
+        const p = planWrites(d, changes, me);
+        for (const w of p.writes) {
+          const cell = ws.getCell(w.r - 1, w.c);
+          if (w.date && w.v !== '') cell.numberFormat = [['dd/mm/yyyy']];
+          cell.values = [[w.v]];
         }
         await ctx.sync();
+        return { done: p.done, taken: p.taken, missing: p.missing };
       });
     },
   };
 
-  // Ventana grande: no tiene acceso a Excel, habla con el panel
   const DialogBackend = {
     waiters: new Map(), seq: 0, chunks: null, dataWaiters: [],
-    init() {
-      Office.context.ui.addHandlerAsync(Office.EventType.DialogParentMessageReceived, (arg) => this.onMsg(arg.message));
-    },
+    init() { Office.context.ui.addHandlerAsync(Office.EventType.DialogParentMessageReceived, (arg) => this.onMsg(arg.message)); },
     send(o) { Office.context.ui.messageParent(JSON.stringify(o)); },
     onMsg(raw) {
       const m = JSON.parse(raw);
@@ -223,17 +240,18 @@
         }
       } else if (m.type === 'ack') {
         const fn = this.waiters.get(m.id); if (fn) { this.waiters.delete(m.id); fn(m); }
-      } else if (m.type === 'error') toast(m.message, true);
+      }
     },
     load() { return new Promise((res) => { this.dataWaiters.push(res); this.send({ type: 'refresh' }); }); },
-    write(row, col, value, isDate, expectedId) {
+    apply(sheet, changes, me) {
       const id = ++this.seq;
-      return new Promise((res) => { this.waiters.set(id, res); this.send({ type: 'write', id, row, col, value, isDate, expectedId }); });
+      return new Promise((res, rej) => {
+        this.waiters.set(id, (m) => m.error ? rej(new Error(m.error)) : res(m.result));
+        this.send({ type: 'apply', id, sheet, changes, me });
+      });
     },
-    applyValidation() { this.send({ type: 'validation' }); return Promise.resolve(); },
   };
 
-  // Demo fuera de Excel
   const DemoBackend = {
     sheet: null,
     load() {
@@ -241,37 +259,33 @@
         const H = ['Customer ID', 'Cliente', 'Venta ult. 6 meses', 'Meses con compra', 'Ultimo mes con compra', 'Foco', 'Ejecutivo BBPE', 'Estado de gestion', 'Motivo de no compra', 'Proxima accion', 'Fecha proxima accion', 'Resultado'];
         const names = ['Ferretería San Martín', 'Distribuidora Los Andes', 'Comercial Rímac', 'Bodega El Sol', 'Inversiones Norte', 'Minimarket La Esquina', 'Constructora Pacífico', 'Agro Sur SAC'];
         const rows = [H];
-        for (let i = 0; i < 60; i++) {
-          rows.push([String(100230 + i * 7), names[i % 8] + ' ' + (i + 1), Math.round(Math.random() * 90000) / 1, (i % 6) + 1, 45900 + (i % 6) * 30, i % 3 ? 'Recuperar' : 'Crecer', LISTS.ejecutivo[i % 4], i % 5 === 0 ? 'Contactado' : '', '', '', '', '']);
+        for (let i = 0; i < 150; i++) {
+          rows.push([String(100230 + i * 7), names[i % 8] + ' ' + (i + 1), Math.round(Math.random() * 90000), (i % 6) + 1, 45900 + (i % 6) * 30, i % 3 ? 'Recuperar' : 'Crecer', i % 7 === 0 ? LISTS.ejecutivo[(i / 7) % 4] : '', '', '', '', '', '']);
         }
         this.sheet = rows;
       }
       return Promise.resolve(buildData('Hoja1 (demo)', JSON.parse(JSON.stringify(this.sheet)), 0, 0));
     },
-    write(row, col, value) { this.sheet[row - 1][col] = value; return Promise.resolve({ ok: true }); },
-    applyValidation() { toast('En Excel esto agrega las listas desplegables'); return Promise.resolve(); },
+    apply(sheet, changes, me) {
+      const p = planWrites(buildData('demo', this.sheet, 0, 0), changes, me);
+      p.writes.forEach((w) => { this.sheet[w.r - 1][w.c] = w.v; });
+      return Promise.resolve({ done: p.done, taken: p.taken, missing: p.missing });
+    },
   };
-
   let B = DemoBackend;
 
-  // ---------------- Carga / sincronización ----------------
+  // ---------------- Vista / filtros ----------------
   function matches(row) {
+    if (!isMine(row)) return false;
     const f = S.f;
-    if (f.eje && norm(val(row, 'ejecutivo')) !== norm(f.eje)) return false;
-    if (f.est) {
-      const e = norm(val(row, 'estado'));
-      if (f.est === '__vacio' ? e !== '' : e !== norm(f.est)) return false;
-    }
+    if (f.est) { const e = norm(val(row, 'estado')); if (f.est === '__vacio' ? e !== '' : e !== norm(f.est)) return false; }
     if (f.fecha) {
       const d = serialToISO(val(row, 'fecha'));
       if (f.fecha === 'sinfecha' && d) return false;
       if (f.fecha === 'vencidas' && (!d || d > todayISO(0))) return false;
       if (f.fecha === 'semana' && (!d || d < todayISO(0) || d > todayISO(7))) return false;
     }
-    if (f.q) {
-      const q = norm(f.q);
-      if (!norm(val(row, 'id')).includes(q) && !norm(val(row, 'cliente')).includes(q)) return false;
-    }
+    if (f.q) { const q = norm(f.q); if (!norm(rawVal(row, 'id')).includes(q) && !norm(rawVal(row, 'cliente')).includes(q)) return false; }
     return true;
   }
   function recomputeView() {
@@ -279,22 +293,27 @@
     S.shown = PAGE;
     if (!S.viewKeys.includes(S.qKey)) S.qKey = S.viewKeys[0] || null;
   }
-
   function applyData(d) {
+    const first = !S.data || S.data.sheet !== d.sheet;
     S.data = d;
     S.byKey = new Map(d.rows.map((r) => [r.key, r]));
-    if (!S.viewKeys) { recomputeView(); }
+    if (first) { loadPending(); S.viewKeys = null; S.seen = new Set(); }
+    for (const [k, p] of [...S.pending]) {
+      // Si otro ejecutivo tomó la fila mientras tanto, se suelta
+      const row = S.byKey.get(k);
+      if (!row) { S.pending.delete(k); continue; }
+      const own = norm(rawVal(row, 'ejecutivo'));
+      if (own && p.ejecutivo && own !== norm(p.ejecutivo)) S.pending.delete(k);
+    }
+    if (!S.viewKeys) recomputeView();
     else {
-      // Mantener la lista tal cual (no desaparecen filas ya marcadas) y añadir filas nuevas que cumplan el filtro
-      S.viewKeys = S.viewKeys.filter((k) => S.byKey.has(k));
+      S.viewKeys = S.viewKeys.filter((k) => S.byKey.has(k) && isMine(S.byKey.get(k)));
       for (const r of d.rows) if (!S.seen.has(r.key) && matches(r)) S.viewKeys.push(r.key);
     }
     d.rows.forEach((r) => S.seen.add(r.key));
-    fillEjecutivos();
     render();
     if (MODE === 'pane') pushToDialog();
   }
-
   async function reload(manual) {
     try {
       const d = await B.load();
@@ -305,292 +324,264 @@
       $('#main').innerHTML = `<div class="empty">${esc(e.message || e)}</div>`;
     }
   }
-
   let chT;
-  function onSheetChanged() {
-    clearTimeout(chT);
-    chT = setTimeout(() => reload(false), 500);
-    return Promise.resolve();
-  }
+  function onSheetChanged() { clearTimeout(chT); chT = setTimeout(() => { if (!S.applying) reload(false); }, 600); return Promise.resolve(); }
 
-  async function writeField(key, field, value, retry) {
-    const row = S.byKey.get(key); if (!row) return;
-    const old = val(row, field);
-    const isDate = EDITABLE[field] === 'date';
-    const excelVal = isDate ? (value ? isoToSerial(value) : '') : value;
-    setVal(row, field, excelVal);
-    updateRowUI(key);
-    try {
-      const res = await B.write(row.r, colOf(field), excelVal, isDate, val(row, 'id'));
-      if (res && res.moved && !retry) {
-        // La hoja se ordenó o se insertaron filas: releer y reintentar por Customer ID
-        const d = await B.load(); applyData(d);
-        return writeField(key, field, value, true);
-      }
-      if (!res || !res.ok) throw new Error(res && res.error ? res.error : 'No se encontró la fila en el Excel');
-    } catch (e) {
-      setVal(row, field, old); updateRowUI(key);
-      toast('No se guardó: ' + (e.message || e), true);
+  // ---------------- Acciones ----------------
+  function setMe(name) {
+    if (S.pending.size && norm(name) !== norm(S.me)) {
+      toast('Aplica o descarta tus cambios antes de cambiar de nombre', true); return;
     }
+    S.me = name; store.set('me', name);
+    if (S.data) { recomputeView(); render(); }
+  }
+  function assign() {
+    if (!S.me) { toast('Primero elige tu nombre arriba', true); return; }
+    const n = Math.max(1, Math.min(500, parseInt($('#nAsig').value, 10) || 40));
+    const free = S.data.rows.filter(isFree);
+    if (!free.length) { toast('No quedan clientes libres', true); return; }
+    const k = Math.min(n, free.length);
+    const start = Math.floor(Math.random() * (free.length - k + 1));
+    const pick = free.slice(start, start + k);
+    pick.forEach((r) => stage(r.key, 'ejecutivo', S.me));
+    recomputeView(); render();
+    toast(`${k} clientes tomados (filas ${pick[0].r} a ${pick[k - 1].r}). Pulsa Aplicar para reservarlos.`);
+  }
+  function release(key) {
+    S.pending.delete(key); savePending();
+    S.viewKeys = S.viewKeys.filter((k) => k !== key);
+    render();
+  }
+  async function applyAll() {
+    if (!S.pending.size || S.applying) return;
+    const changes = [...S.pending].map(([key, ch]) => ({ key, id: rawVal(S.byKey.get(key), 'id'), ch }));
+    S.applying = true; $('#btnApply').disabled = true; $('#btnApply').textContent = 'Aplicando…';
+    try {
+      const res = await B.apply(S.data.sheet, changes, S.me);
+      res.done.forEach((k) => S.pending.delete(k));
+      const lost = new Set([...res.taken, ...res.missing].map(String));
+      for (const c of changes) if (lost.has(String(c.id))) S.pending.delete(c.key);
+      savePending();
+      let msg = `Guardado en el Excel: ${res.done.length} clientes.`;
+      if (res.taken.length) msg += ` ${res.taken.length} ya los tenía otro ejecutivo y se omitieron.`;
+      if (res.missing.length) msg += ` ${res.missing.length} no se encontraron (¿se borró o movió la fila?).`;
+      toast(msg, res.taken.length + res.missing.length > 0);
+    } catch (e) {
+      toast('No se guardó: ' + (e.message || e), true);
+    } finally {
+      S.applying = false; $('#btnApply').disabled = false; $('#btnApply').textContent = 'Aplicar';
+    }
+    const d = await B.load().catch(() => null);
+    if (d) applyData(d); else render();
+  }
+  function discard() {
+    if (!S.pending.size) return;
+    S.pending.clear(); savePending(); recomputeView(); render();
+    toast('Cambios descartados');
   }
 
-  // ---------------- Ventana grande (desde el panel) ----------------
+  // ---------------- Ventana grande ----------------
   let dialog = null;
   function openDialog() {
     if (MODE !== 'pane' || B !== ExcelBackend) { toast('Disponible dentro de Excel'); return; }
     if (dialog) { toast('La ventana grande ya está abierta'); return; }
-    if (!Office.context.requirements.isSetSupported('DialogApi', '1.2')) {
-      toast('Tu versión de Excel no permite la ventana grande. Arrastra el borde del panel para ampliarlo.', true); return;
-    }
-    const url = location.origin + location.pathname + '?mode=dialog';
-    Office.context.ui.displayDialogAsync(url, { height: 88, width: 88, displayInIframe: false, promptBeforeOpen: false }, (res) => {
+    if (!Office.context.requirements.isSetSupported('DialogApi', '1.2')) { toast('Tu Excel no permite la ventana grande. Arrastra el borde del panel.', true); return; }
+    Office.context.ui.displayDialogAsync(location.origin + location.pathname + '?mode=dialog', { height: 88, width: 88, displayInIframe: false, promptBeforeOpen: false }, (res) => {
       if (res.status !== Office.AsyncResultStatus.Succeeded) { toast('No se pudo abrir: ' + res.error.message, true); return; }
       dialog = res.value;
       dialog.addEventHandler(Office.EventType.DialogMessageReceived, onDialogMessage);
       dialog.addEventHandler(Office.EventType.DialogEventReceived, () => { dialog = null; banner(''); });
-      banner('Ventana grande abierta. Lo que marques allí se guarda en el Excel al instante.');
+      banner('Ventana grande abierta. Marca allí y pulsa Aplicar en esa ventana.');
     });
   }
   function pushToDialog() {
     if (!dialog || !S.data) return;
     const str = JSON.stringify(S.data), size = 30000, n = Math.ceil(str.length / size) || 1;
-    try { for (let i = 0; i < n; i++) dialog.messageChild(JSON.stringify({ type: 'chunk', i, n, part: str.slice(i * size, (i + 1) * size) })); }
-    catch (e) { /* ventana cerrada */ }
+    try { for (let i = 0; i < n; i++) dialog.messageChild(JSON.stringify({ type: 'chunk', i, n, part: str.slice(i * size, (i + 1) * size) })); } catch (e) { /* cerrada */ }
   }
   async function onDialogMessage(arg) {
     let m; try { m = JSON.parse(arg.message); } catch (e) { return; }
-    if (m.type === 'refresh') { await reload(false); }
-    else if (m.type === 'validation') { await doValidation(); }
-    else if (m.type === 'write') {
-      let res;
-      try { res = await ExcelBackend.write(m.row, m.col, m.value, m.isDate, m.expectedId); }
-      catch (e) { res = { ok: false, error: e.message }; }
-      try { dialog.messageChild(JSON.stringify(Object.assign({ type: 'ack', id: m.id }, res))); } catch (e) { /* */ }
+    if (m.type === 'refresh') await reload(false);
+    else if (m.type === 'apply') {
+      let out;
+      try { out = { result: await ExcelBackend.apply(m.sheet, m.changes, m.me) }; } catch (e) { out = { error: e.message }; }
+      try { dialog.messageChild(JSON.stringify(Object.assign({ type: 'ack', id: m.id }, out))); } catch (e) { /* */ }
     }
   }
   function banner(t) { const b = $('#banner'); b.textContent = t; b.classList.toggle('hidden', !t); }
 
-  async function doValidation() {
-    try { await B.applyValidation(); if (B === ExcelBackend) toast('Listas desplegables aplicadas en el Excel'); }
-    catch (e) { toast('No se pudo aplicar: ' + e.message, true); }
-  }
-
   // ---------------- Render ----------------
-  function isEditing() {
-    const a = document.activeElement;
-    return a && $('#main').contains(a) && (a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && a.type !== 'button'));
-  }
+  function isEditing() { const a = document.activeElement; return a && $('#main').contains(a) && a.tagName === 'INPUT'; }
   function render() {
     if (!S.data) return;
+    renderTop();
     if (isEditing()) { S.pendingRender = true; return; }
     S.pendingRender = false;
-    renderStats();
-    const main = $('#main'), top = main.scrollTop, left = main.scrollLeft;
-    if (S.view === 'tabla') renderTable(); else renderQuick();
-    main.scrollTop = top; main.scrollLeft = left;
+    const main = $('#main'), top = main.scrollTop;
+    if (!S.me) main.innerHTML = '<div class="empty">Elige tu nombre arriba para ver y rellenar tus clientes.</div>';
+    else if (S.view === 'lista') renderList(); else renderQuick();
+    main.scrollTop = top;
   }
-  function renderStats() {
-    const rows = S.viewKeys.map((k) => S.byKey.get(k)).filter(Boolean);
-    const c = {}; rows.forEach((r) => { const e = canon('estado', val(r, 'estado')) || 'Sin marcar'; c[e] = (c[e] || 0) + 1; });
-    $('#stats').innerHTML = `<span><b>${rows.length}</b> clientes</span>` +
-      ['Sin marcar', ...LISTS.estado].filter((e) => c[e]).map((e) => `<span class="pill ${e}">${e}: <b>${c[e]}</b></span>`).join('');
+  function renderTop() {
+    $('#meChips').innerHTML = LISTS.ejecutivo.map((n) => `<button class="chip${norm(n) === norm(S.me) ? ' on' : ''}" data-me="${esc(n)}">${esc(n)}</button>`).join('');
+    const free = S.data.rows.filter(isFree).length;
+    $('#libres').textContent = `Libres: ${free} de ${S.data.rows.length}`;
+    const mine = S.data.rows.filter(isMine);
+    const c = {}; mine.forEach((r) => { const e = canon('estado', val(r, 'estado')) || 'Sin marcar'; c[e] = (c[e] || 0) + 1; });
+    $('#stats').innerHTML = S.me
+      ? `<span>Mis clientes: <b>${mine.length}</b></span>` + ['Sin marcar', ...LISTS.estado].filter((e) => c[e]).map((e) => `<span>${e}: <b>${c[e]}</b></span>`).join('') + (S.viewKeys && S.viewKeys.length !== mine.length ? `<span>Mostrando: <b>${S.viewKeys.length}</b></span>` : '')
+      : '';
+    const n = S.pending.size;
+    $('#applybar').classList.toggle('hidden', !n);
+    $('#pendTxt').textContent = `${n} cliente${n === 1 ? '' : 's'} con cambios sin aplicar`;
   }
-  function optionsHTML(field, cur) {
-    const c = canon(field, cur);
-    const extra = c && !LISTS[field].includes(c) ? `<option selected>${esc(c)}</option>` : '';
-    return `<option value=""></option>${extra}` + LISTS[field].map((o) => `<option${o === c ? ' selected' : ''}>${esc(o)}</option>`).join('');
+  function chips(row, field, keys) {
+    const cur = canon(field, val(row, field)), nw = isNew(row, field);
+    return LISTS[field].map((o, i) => `<button class="chip${o === cur ? ' on' + (nw ? ' new' : '') : ''}" data-f="${field}" data-v="${esc(o)}">${keys ? `<kbd>${i + 1}</kbd>` : ''}${esc(o)}</button>`).join('');
   }
-  function fieldOfCol(abs) { for (const f in S.data.cols) if (S.data.cols[f] === abs) return f; return null; }
-
-  function cellHTML(row, i) {
-    const abs = S.data.firstCol + i, f = fieldOfCol(abs), v = row.v[i];
-    if (f === 'id') return `<td><button class="copy" data-copy="${esc(v)}" title="Clic para copiar">${esc(v)}</button></td>`;
-    if (EDITABLE[f] === 'list') return `<td class="${f === 'estado' ? 'st' : ''}"><select data-f="${f}">${optionsHTML(f, v)}</select></td>`;
-    if (EDITABLE[f] === 'date') {
-      const iso = serialToISO(v);
-      return `<td class="${iso && iso <= todayISO(0) && norm(val(row, 'estado')) !== 'cerrado' ? 'overdue' : ''}"><input type="date" data-f="fecha" value="${iso}"></td>`;
+  function cardHTML(row, quick) {
+    const dirty = S.pending.has(row.key);
+    const fIso = serialToISO(val(row, 'fecha'));
+    const meta = ['venta', 'meses', 'ultimo', 'foco'].filter((f) => colOf(f) != null && rawVal(row, f) !== '')
+      .map((f) => `${esc(S.data.headers[colOf(f) - S.data.firstCol])}: ${fmtCell(f, rawVal(row, f))}`).join(' · ');
+    const canRelease = dirty && !norm(rawVal(row, 'ejecutivo'));
+    return `<div class="rc${dirty ? ' dirty' : (norm(rawVal(row, 'estado')) ? ' done' : '')}" data-key="${esc(row.key)}">
+      <div class="rh"><button class="copy" data-copy="${esc(rawVal(row, 'id'))}" title="Clic para copiar">${esc(rawVal(row, 'id'))}</button>
+        <span class="cli" title="${esc(rawVal(row, 'cliente'))}">${esc(rawVal(row, 'cliente'))}</span>
+        <span class="rn">fila ${row.r}</span>${canRelease ? '<button class="quit" data-release="1" title="Devolver a libres">soltar</button>' : ''}
+        ${meta ? `<span class="meta">${meta}</span>` : ''}</div>
+      ${['estado', 'motivo', 'accion'].map((f) => colOf(f) == null ? '' : `<div class="f"><span class="lab">${LABELS[f]}</span><div class="chips">${chips(row, f, quick && f === 'estado')}</div></div>`).join('')}
+      <div class="f2">
+        ${colOf('fecha') != null ? `<input class="fecha${isNew(row, 'fecha') ? ' new' : ''}" data-f="fecha" value="${isoToDMY(fIso)}" placeholder="Fecha (ej. 7)" title="Escribe solo el día (7) o día/mes (7/1)" inputmode="numeric">` : ''}
+        ${colOf('resultado') != null ? `<input class="${isNew(row, 'resultado') ? 'new' : ''}" data-f="resultado" value="${esc(val(row, 'resultado'))}" placeholder="Resultado / comentario">` : ''}
+      </div>
+      ${quick ? `<div class="qdates"><button class="chip" data-date="0">Hoy</button><button class="chip" data-date="1">Mañana</button><button class="chip" data-date="3">+3 días</button><button class="chip" data-date="7">+7 días</button><button class="chip" data-date="">Quitar fecha</button></div>` : ''}
+    </div>`;
+  }
+  function renderList() {
+    const keys = S.viewKeys;
+    if (!keys.length) {
+      $('#main').innerHTML = `<div class="empty">${S.data.rows.some(isMine) ? 'No hay clientes con estos filtros.' : 'Aún no tienes clientes. Pulsa <b>Tomar 40 clientes libres al azar</b>.'}</div>`;
+      return;
     }
-    if (EDITABLE[f] === 'text') return `<td><input class="res" data-f="resultado" value="${esc(v)}" placeholder="—"></td>`;
-    return `<td class="${typeof v === 'number' ? 'num' : ''}${f === 'cliente' ? ' cli' : ''}" title="${esc(v)}">${fmtCell(f, v)}</td>`;
-  }
-  function rowHTML(row) {
-    const st = canon('estado', val(row, 'estado'));
-    return `<tr data-key="${esc(row.key)}" class="st-${esc(st)}"><td class="rn">${row.r}</td>${row.v.map((_, i) => cellHTML(row, i)).join('')}</tr>`;
-  }
-  function renderTable() {
-    const d = S.data;
-    const keys = S.viewKeys.slice(0, S.shown);
-    if (!S.viewKeys.length) { $('#main').innerHTML = '<div class="empty">No hay clientes con estos filtros.</div>'; return; }
-    const head = `<tr><th class="rn">#</th>${d.headers.map((h, i) => `<th class="${EDITABLE[fieldOfCol(d.firstCol + i)] ? 'ed' : ''}">${esc(h)}</th>`).join('')}</tr>`;
-    const body = keys.map((k) => S.byKey.get(k)).filter(Boolean).map(rowHTML).join('');
-    const more = S.viewKeys.length > S.shown ? `<button class="more" id="more">Mostrar más (${S.viewKeys.length - S.shown} restantes)</button>` : '';
-    $('#main').innerHTML = `<table><thead>${head}</thead><tbody>${body}</tbody></table>${more}`;
-  }
-
-  function chipsHTML(field, cur, keys) {
-    const c = canon(field, cur);
-    return LISTS[field].map((o, i) => `<button class="chip${o === c ? ' on' : ''}" data-f="${field}" data-v="${esc(o)}">${keys ? `<kbd>${i + 1}</kbd>` : ''}${esc(o)}</button>`).join('');
+    const body = keys.slice(0, S.shown).map((k) => S.byKey.get(k)).filter(Boolean).map((r) => cardHTML(r, false)).join('');
+    const more = keys.length > S.shown ? `<button class="more" id="more">Mostrar más (${keys.length - S.shown})</button>` : '';
+    $('#main').innerHTML = `<div class="list">${body}</div>${more}`;
   }
   function renderQuick() {
     const keys = S.viewKeys;
-    if (!keys.length) { $('#main').innerHTML = '<div class="empty">No hay clientes con estos filtros.</div>'; return; }
-    if (!S.byKey.has(S.qKey) || !keys.includes(S.qKey)) S.qKey = keys[0];
+    if (!keys.length) { renderList(); return; }
+    if (!keys.includes(S.qKey)) S.qKey = keys[0];
     const row = S.byKey.get(S.qKey), idx = keys.indexOf(S.qKey);
-    const kv = ['venta', 'meses', 'ultimo', 'foco']
-      .filter((f) => colOf(f) != null)
-      .map((f) => `<div><span>${esc(S.data.headers[colOf(f) - S.data.firstCol])}</span>${fmtCell(f, val(row, f))}</div>`).join('');
-    const iso = serialToISO(val(row, 'fecha'));
-    $('#main').innerHTML = `
-      <div class="quick" data-key="${esc(row.key)}">
-        <div class="qnav">
-          <button data-nav="-1" title="Flecha izquierda">◀ Anterior</button>
-          <span class="pos">${idx + 1} de ${keys.length} · fila ${row.r}</span>
-          <button data-nav="pend" title="Siguiente sin marcar o pendiente">Sig. pendiente</button>
-          <button data-nav="1" class="primary" title="Flecha derecha">Siguiente ▶</button>
-        </div>
-        <div class="card">
-          <button class="copy idbig" data-copy="${esc(val(row, 'id'))}" title="Clic para copiar">${esc(val(row, 'id'))}</button>
-          <h2>${esc(val(row, 'cliente'))}</h2>
-          <div class="kv">${kv}</div>
-        </div>
-        <div class="grp"><label>Ejecutivo</label><div class="chips">${chipsHTML('ejecutivo', val(row, 'ejecutivo'))}</div></div>
-        <div class="grp"><label>Estado de gestión</label><div class="chips">${chipsHTML('estado', val(row, 'estado'), true)}</div></div>
-        <div class="grp"><label>Motivo de no compra</label><div class="chips">${chipsHTML('motivo', val(row, 'motivo'))}</div></div>
-        <div class="grp"><label>Próxima acción</label><div class="chips">${chipsHTML('accion', val(row, 'accion'))}</div></div>
-        <div class="grp"><label>Fecha de próxima acción</label>
-          <div class="datebox">
-            <input type="date" data-f="fecha" value="${iso}">
-            <button class="chip" data-date="0">Hoy</button><button class="chip" data-date="1">Mañana</button>
-            <button class="chip" data-date="3">+3 días</button><button class="chip" data-date="7">+7 días</button>
-            <button class="chip" data-date="">Quitar</button>
-          </div>
-        </div>
-        <div class="grp"><label>Resultado</label><textarea data-f="resultado" placeholder="Comentario de la gestión…">${esc(val(row, 'resultado'))}</textarea></div>
-        <div class="hint">Atajos: ← → para moverte · 1-4 estado · C copia el Customer ID. Clic de nuevo en una opción marcada la borra.</div>
-      </div>`;
+    $('#main').innerHTML = `<div class="qwrap">
+      <div class="qnav"><button data-nav="-1">◀ Anterior</button><span class="pos">${idx + 1} de ${keys.length}</span>
+      <button data-nav="pend">Sig. sin marcar</button><button data-nav="1" class="primary">Siguiente ▶</button></div>
+      ${cardHTML(row, true)}
+      <div class="hint">Atajos: ← → moverse · 1-4 estado · C copia el Customer ID. Clic otra vez en una opción la quita.</div></div>`;
   }
-
-  // Actualiza solo la fila afectada (sin redibujar toda la lista)
-  function updateRowUI(key) {
-    renderStats();
+  function updateCard(key) {
+    renderTop();
+    const el = [...document.querySelectorAll('.rc')].find((x) => x.dataset.key === key);
     const row = S.byKey.get(key);
-    if (S.view === 'tabla') {
-      const tr = [...document.querySelectorAll('tbody tr')].find((t) => t.dataset.key === key);
-      if (tr && row) {
-        const a = document.activeElement, f = a && tr.contains(a) ? a.dataset.f : null;
-        tr.outerHTML = rowHTML(row);
-        if (f) { const ntr = [...document.querySelectorAll('tbody tr')].find((t) => t.dataset.key === key); const el = ntr && ntr.querySelector(`[data-f="${f}"]`); if (el) el.focus(); }
-      }
-    } else if (S.qKey === key && !isEditing()) render();
+    if (el && row) el.outerHTML = cardHTML(row, S.view === 'rapida');
   }
-
-  function fillEjecutivos() {
-    const sel = $('#fEje');
-    const names = new Set(LISTS.ejecutivo);
-    S.data.rows.forEach((r) => { const e = canon('ejecutivo', val(r, 'ejecutivo')); if (e) names.add(String(e)); });
-    const cur = S.f.eje;
-    sel.innerHTML = '<option value="">Todos los ejecutivos</option>' + [...names].map((n) => `<option${n === cur ? ' selected' : ''}>${esc(n)}</option>`).join('');
-  }
-
   function nav(dir) {
     const keys = S.viewKeys; let i = keys.indexOf(S.qKey);
     if (dir === 'pend') {
-      for (let k = 1; k <= keys.length; k++) {
-        const r = S.byKey.get(keys[(i + k) % keys.length]); const e = norm(val(r, 'estado'));
-        if (e === '' || e === 'pendiente') { S.qKey = r.key; break; }
-      }
-    } else { i = Math.min(keys.length - 1, Math.max(0, i + dir)); S.qKey = keys[i]; }
+      for (let k = 1; k <= keys.length; k++) { const r = S.byKey.get(keys[(i + k) % keys.length]); if (!norm(val(r, 'estado'))) { S.qKey = r.key; break; } }
+    } else { S.qKey = keys[Math.min(keys.length - 1, Math.max(0, i + dir))]; }
     render(); $('#main').scrollTop = 0;
   }
 
   // ---------------- Eventos ----------------
   function bind() {
     const main = $('#main');
+    $('#meChips').addEventListener('click', (e) => { const b = e.target.closest('[data-me]'); if (b) setMe(b.dataset.me); });
     main.addEventListener('click', (e) => {
       const t = e.target.closest('button'); if (!t) return;
       if (t.dataset.copy != null) return copyText(t.dataset.copy);
       if (t.id === 'more') { S.shown += PAGE; return render(); }
       if (t.dataset.nav) return nav(t.dataset.nav === 'pend' ? 'pend' : Number(t.dataset.nav));
-      const key = S.qKey;
-      if (t.dataset.f) {
-        const row = S.byKey.get(key);
-        const same = canon(t.dataset.f, val(row, t.dataset.f)) === t.dataset.v;
-        return writeField(key, t.dataset.f, same ? '' : t.dataset.v);
-      }
-      if (t.dataset.date != null) return writeField(key, 'fecha', t.dataset.date === '' ? '' : todayISO(Number(t.dataset.date)));
+      const card = t.closest('[data-key]'); if (!card) return;
+      const key = card.dataset.key, row = S.byKey.get(key);
+      if (t.dataset.release) return release(key);
+      if (t.dataset.f) { stage(key, t.dataset.f, canon(t.dataset.f, val(row, t.dataset.f)) === t.dataset.v ? '' : t.dataset.v); return updateCard(key); }
+      if (t.dataset.date != null) { stage(key, 'fecha', t.dataset.date === '' ? '' : isoToSerial(todayISO(Number(t.dataset.date)))); return updateCard(key); }
     });
     main.addEventListener('change', (e) => {
       const el = e.target, f = el.dataset.f; if (!f) return;
-      const holder = el.closest('[data-key]'); if (!holder) return;
-      writeField(holder.dataset.key, f, el.value.trim());
+      const card = el.closest('[data-key]'); if (!card) return;
+      const key = card.dataset.key;
+      if (f === 'fecha') {
+        const iso = parseFecha(el.value);
+        if (iso === null) { toast('Fecha no válida. Escribe el día (7), día/mes (7/1) o día/mes/año.', true); el.value = isoToDMY(serialToISO(val(S.byKey.get(key), 'fecha'))); return; }
+        stage(key, 'fecha', iso ? isoToSerial(iso) : '');
+      } else stage(key, f, el.value.trim());
+      setTimeout(() => { if (!isEditing()) updateCard(key); else renderTop(); }, 0);
     });
     main.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && e.target.tagName === 'INPUT' && e.target.dataset.f === 'resultado') e.target.blur();
+      if (e.key === 'Enter' && e.target.tagName === 'INPUT') {
+        const inputs = [...main.querySelectorAll('input[data-f]')];
+        const i = inputs.indexOf(e.target);
+        e.target.blur();
+        // Enter salta a la misma casilla del siguiente cliente
+        const same = inputs.slice(i + 1).find((x) => x.dataset.f === e.target.dataset.f);
+        if (same && S.view === 'lista') { const k = same.closest('[data-key]').dataset.key; setTimeout(() => { const n = [...main.querySelectorAll('.rc')].find((x) => x.dataset.key === k); const el = n && n.querySelector(`[data-f="${e.target.dataset.f}"]`); if (el) { el.focus(); el.select(); } }, 10); }
+      }
     });
     main.addEventListener('focusout', () => setTimeout(() => { if (S.pendingRender && !isEditing()) render(); }, 50));
-
     document.addEventListener('keydown', (e) => {
-      if (S.view !== 'rapida' || !S.data) return;
+      if (S.view !== 'rapida' || !S.data || !S.qKey) return;
       const tag = (document.activeElement || {}).tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.ctrlKey || e.altKey || e.metaKey) return;
+      const row = S.byKey.get(S.qKey);
       if (e.key === 'ArrowRight') { e.preventDefault(); nav(1); }
       else if (e.key === 'ArrowLeft') { e.preventDefault(); nav(-1); }
-      else if (/^[1-4]$/.test(e.key) && S.qKey) { const o = LISTS.estado[+e.key - 1]; const r = S.byKey.get(S.qKey); writeField(S.qKey, 'estado', canon('estado', val(r, 'estado')) === o ? '' : o); }
-      else if ((e.key === 'c' || e.key === 'C') && S.qKey) copyText(String(val(S.byKey.get(S.qKey), 'id')));
+      else if (/^[1-4]$/.test(e.key)) { const o = LISTS.estado[+e.key - 1]; stage(S.qKey, 'estado', canon('estado', val(row, 'estado')) === o ? '' : o); updateCard(S.qKey); }
+      else if (e.key === 'c' || e.key === 'C') copyText(String(rawVal(row, 'id')));
     });
 
-    const setView = (v) => { S.view = v; store.set('view', v); $('#vTabla').classList.toggle('on', v === 'tabla'); $('#vRapida').classList.toggle('on', v === 'rapida'); $('#main').scrollTop = 0; render(); };
-    $('#vTabla').onclick = () => setView('tabla');
+    const setView = (v) => { S.view = v; store.set('view2', v); $('#vLista').classList.toggle('on', v === 'lista'); $('#vRapida').classList.toggle('on', v === 'rapida'); $('#main').scrollTop = 0; render(); };
+    $('#vLista').onclick = () => setView('lista');
     $('#vRapida').onclick = () => setView('rapida');
-    setView(S.view);
+    setView(S.view === 'rapida' ? 'rapida' : 'lista');
 
     const onFilter = () => {
-      S.f = { q: $('#fQ').value, eje: $('#fEje').value, est: $('#fEst').value, fecha: $('#fFecha').value };
-      store.set('filters', S.f);
+      S.f = { q: $('#fQ').value, est: $('#fEst').value, fecha: $('#fFecha').value };
+      store.set('filters2', S.f);
       if (S.data) { recomputeView(); render(); }
     };
     let qT;
     $('#fQ').addEventListener('input', () => { clearTimeout(qT); qT = setTimeout(onFilter, 200); });
-    ['#fEje', '#fEst', '#fFecha'].forEach((s) => $(s).addEventListener('change', onFilter));
-    $('#fQ').value = S.f.q || '';
+    ['#fEst', '#fFecha'].forEach((s) => $(s).addEventListener('change', onFilter));
     $('#fEst').insertAdjacentHTML('beforeend', LISTS.estado.map((e) => `<option>${e}</option>`).join(''));
-    $('#fEst').value = S.f.est || '';
-    $('#fFecha').value = S.f.fecha || '';
+    $('#fQ').value = S.f.q || ''; $('#fEst').value = S.f.est || ''; $('#fFecha').value = S.f.fecha || '';
 
+    $('#btnAsig').onclick = assign;
+    $('#btnApply').onclick = applyAll;
+    $('#btnDiscard').onclick = discard;
     $('#btnRefresh').onclick = () => reload(true);
     $('#btnExpand').onclick = openDialog;
-    $('#btnValid').onclick = doValidation;
   }
 
   // ---------------- Inicio ----------------
   function start(inExcel) {
     if (MODE === 'dialog') {
-      document.body.classList.add('wide');
       $('#btnExpand').classList.add('hidden');
       if (inExcel) { B = DialogBackend; B.init(); }
-    } else if (inExcel) {
-      B = ExcelBackend;
-    } else {
-      banner('Vista de demostración (abierto fuera de Excel). Dentro de Excel trabaja con tu hoja.');
-    }
-    if (window.innerWidth > 700) document.body.classList.add('wide');
-    window.addEventListener('resize', () => document.body.classList.toggle('wide', window.innerWidth > 700));
+    } else if (inExcel) B = ExcelBackend;
+    else banner('Vista de demostración (abierto fuera de Excel). Dentro de Excel trabaja con tu hoja.');
+    const wide = () => document.body.classList.toggle('wide', window.innerWidth > 760);
+    wide(); window.addEventListener('resize', wide);
     bind();
     reload(false);
   }
-
   if (typeof Office !== 'undefined' && Office.onReady) {
     let done = false;
-    // Dentro de Excel nunca se pasa a la demo: se espera a que Excel responda
     const embedded = window.parent !== window || /_host_Info=/i.test(location.search + location.hash);
     Office.onReady((info) => { if (!done) { done = true; start(!!info.host); } });
-    if (embedded) {
-      setTimeout(() => { if (!done) $('#main').innerHTML = '<div class="empty">Conectando con Excel…</div>'; }, 800);
-    } else {
-      setTimeout(() => { if (!done) { done = true; start(false); } }, 4000);
-    }
-  } else {
-    document.addEventListener('DOMContentLoaded', () => start(false));
-    if (document.readyState !== 'loading') start(false);
-  }
+    if (embedded) setTimeout(() => { if (!done) $('#main').innerHTML = '<div class="empty">Conectando con Excel…</div>'; }, 800);
+    else setTimeout(() => { if (!done) { done = true; start(false); } }, 4000);
+  } else if (document.readyState !== 'loading') start(false);
+  else document.addEventListener('DOMContentLoaded', () => start(false));
 })();

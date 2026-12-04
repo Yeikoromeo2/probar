@@ -5,24 +5,34 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Gestión de Clientes</title>
   <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
-  <link rel="stylesheet" href="app.css?v=2">
+  <link rel="stylesheet" href="app.css?v=3">
 </head>
 <body>
   <header class="bar">
     <div class="seg" role="tablist">
-      <button id="vTabla" class="on" title="Lista igual que en Excel">Tabla</button>
-      <button id="vRapida" title="Un cliente a la vez, con botones grandes">Rápida</button>
+      <button id="vLista" class="on" title="Todos tus clientes con botones">Lista</button>
+      <button id="vRapida" title="Un cliente a la vez">Rápida</button>
     </div>
     <div class="tools">
       <button id="btnRefresh" class="icon" title="Releer datos del Excel">⟳</button>
       <button id="btnExpand" class="icon" title="Abrir en ventana grande">⤢</button>
-      <button id="btnValid" class="icon" title="Poner listas desplegables en el Excel">▾☰</button>
     </div>
   </header>
 
+  <section class="me">
+    <div class="lab">Soy</div>
+    <div class="chips" id="meChips"></div>
+  </section>
+
+  <section class="assign">
+    <span>Tomar</span>
+    <input id="nAsig" type="number" min="1" max="500" value="40">
+    <button id="btnAsig" class="primary">clientes libres al azar</button>
+    <span class="muted" id="libres"></span>
+  </section>
+
   <section class="filters">
     <input id="fQ" type="search" placeholder="Buscar Customer ID o cliente…">
-    <select id="fEje"><option value="">Todos los ejecutivos</option></select>
     <select id="fEst"><option value="">Todos los estados</option><option value="__vacio">Sin marcar</option></select>
     <select id="fFecha">
       <option value="">Cualquier fecha</option>
@@ -37,7 +47,13 @@
 
   <main id="main"></main>
 
+  <footer class="applybar hidden" id="applybar">
+    <span id="pendTxt"></span>
+    <button id="btnDiscard">Descartar</button>
+    <button id="btnApply" class="primary">Aplicar</button>
+  </footer>
+
   <div id="toast" class="toast"></div>
-  <script src="app.js?v=2"></script>
+  <script src="app.js?v=3"></script>
 </body>
 </html>
