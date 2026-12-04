@@ -85,3 +85,12 @@ input:focus,select:focus{outline:2px solid var(--focus);outline-offset:-1px}
 .toast{position:fixed;left:50%;bottom:60px;transform:translateX(-50%) translateY(20px);background:#1f2328;color:#fff;padding:7px 12px;border-radius:6px;opacity:0;transition:.18s;pointer-events:none;z-index:50;max-width:92%}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 .toast.err{background:var(--warn)}
+
+.modes{display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:8px 10px 0}
+.modes .lab{font-weight:600;margin-right:4px}
+.rc.locked{opacity:.55;background:#f6f7f9}
+.rc.locked .chip,.rc.locked input{pointer-events:none}
+.who{font-size:11px;background:var(--accent-soft);color:var(--accent);border-radius:10px;padding:1px 7px;font-weight:600}
+.who.new{background:var(--pend-soft);color:var(--pend)}
+.copy{cursor:copy;user-select:all}
+.copy.copied{background:var(--accent);color:#fff;border-color:var(--accent);border-style:solid}

@@ -88,15 +88,27 @@
     const n = norm(v);
     return LISTS[field].find((o) => norm(o) === n) || v;
   }
-  function copyText(text) {
-    let ok = false;
-    try {
-      const ta = document.createElement('textarea');
-      ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
-      document.body.appendChild(ta); ta.select(); ok = document.execCommand('copy'); ta.remove();
-    } catch (e) { ok = false; }
-    if (!ok && navigator.clipboard) navigator.clipboard.writeText(text).then(() => toast('Copiado: ' + text), () => toast('No se pudo copiar', true));
-    else toast(ok ? 'Copiado: ' + text : 'No se pudo copiar', !ok);
+  // Copia el Customer ID: primero con el portapapeles moderno, si no, con el método clásico.
+  // Si el navegador lo bloquea, deja el ID seleccionado para Ctrl+C.
+  function copyText(text, btn) {
+    const ok = () => {
+      toast('Copiado: ' + text);
+      if (btn) { const o = btn.textContent; btn.classList.add('copied'); btn.textContent = '✓ ' + o; setTimeout(() => { btn.classList.remove('copied'); btn.textContent = o; }, 900); }
+    };
+    const legacy = () => {
+      let done = false;
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.top = '0'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.focus(); ta.select(); ta.setSelectionRange(0, text.length);
+        done = document.execCommand('copy'); ta.remove();
+      } catch (e) { done = false; }
+      if (done) return ok();
+      if (btn) { const r = document.createRange(); r.selectNodeContents(btn); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); }
+      toast('El navegador bloqueó el copiado: el ID quedó seleccionado, pulsa Ctrl+C', true);
+    };
+    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(ok, legacy);
+    else legacy();
   }
 
   // ---------------- Estado ----------------
@@ -107,6 +119,8 @@
     me: store.get('me', ''),
     pending: new Map(),   // key -> {campo: valor (formato Excel)}
     qKey: null, shown: PAGE, pendingRender: false, applying: false,
+    mode: store.get('mode', 'todos'),   // todos | blanco | mios | lote
+    lote: new Set(store.get('lote', [])),
   };
   const colOf = (f) => S.data && S.data.cols[f];
   const rawVal = (row, f) => { const c = colOf(f); return c == null ? '' : row.v[c - S.data.firstCol]; };
@@ -115,6 +129,9 @@
   const ownerOf = (row) => norm(val(row, 'ejecutivo'));
   const isMine = (row) => !!S.me && ownerOf(row) === norm(S.me);
   const isFree = (row) => !norm(rawVal(row, 'ejecutivo')) && !isNew(row, 'ejecutivo');
+  // Fila de otro ejecutivo: se ve pero no se puede rellenar
+  const isLocked = (row) => { const o = norm(rawVal(row, 'ejecutivo')); return !!o && o !== norm(S.me); };
+  const ownerName = (row) => canon('ejecutivo', rawVal(row, 'ejecutivo'));
 
   function savePending() { if (S.data) store.set('pend.' + S.data.sheet, [...S.pending]); }
   function loadPending() {
@@ -276,7 +293,9 @@
 
   // ---------------- Vista / filtros ----------------
   function matches(row) {
-    if (!isMine(row)) return false;
+    if (S.mode === 'blanco' && norm(rawVal(row, 'ejecutivo'))) return false;
+    if (S.mode === 'mios' && !isMine(row)) return false;
+    if (S.mode === 'lote' && !S.lote.has(row.key)) return false;
     const f = S.f;
     if (f.est) { const e = norm(val(row, 'estado')); if (f.est === '__vacio' ? e !== '' : e !== norm(f.est)) return false; }
     if (f.fecha) {
@@ -307,7 +326,7 @@
     }
     if (!S.viewKeys) recomputeView();
     else {
-      S.viewKeys = S.viewKeys.filter((k) => S.byKey.has(k) && isMine(S.byKey.get(k)));
+      S.viewKeys = S.viewKeys.filter((k) => S.byKey.has(k));
       for (const r of d.rows) if (!S.seen.has(r.key) && matches(r)) S.viewKeys.push(r.key);
     }
     d.rows.forEach((r) => S.seen.add(r.key));
@@ -333,7 +352,11 @@
       toast('Aplica o descarta tus cambios antes de cambiar de nombre', true); return;
     }
     S.me = name; store.set('me', name);
-    if (S.data) { recomputeView(); render(); }
+    if (S.data) { if (S.mode === 'mios') recomputeView(); render(); }
+  }
+  function setMode(m) {
+    S.mode = m; store.set('mode', m);
+    if (S.data) { recomputeView(); render(); $('#main').scrollTop = 0; }
   }
   function assign() {
     if (!S.me) { toast('Primero elige tu nombre arriba', true); return; }
@@ -344,7 +367,8 @@
     const start = Math.floor(Math.random() * (free.length - k + 1));
     const pick = free.slice(start, start + k);
     pick.forEach((r) => stage(r.key, 'ejecutivo', S.me));
-    recomputeView(); render();
+    S.lote = new Set(pick.map((r) => r.key)); store.set('lote', [...S.lote]);
+    setMode('lote');
     toast(`${k} clientes tomados (filas ${pick[0].r} a ${pick[k - 1].r}). Pulsa Aplicar para reservarlos.`);
   }
   function release(key) {
@@ -418,19 +442,19 @@
     if (isEditing()) { S.pendingRender = true; return; }
     S.pendingRender = false;
     const main = $('#main'), top = main.scrollTop;
-    if (!S.me) main.innerHTML = '<div class="empty">Elige tu nombre arriba para ver y rellenar tus clientes.</div>';
-    else if (S.view === 'lista') renderList(); else renderQuick();
+    if (S.view === 'lista') renderList(); else renderQuick();
     main.scrollTop = top;
   }
   function renderTop() {
     $('#meChips').innerHTML = LISTS.ejecutivo.map((n) => `<button class="chip${norm(n) === norm(S.me) ? ' on' : ''}" data-me="${esc(n)}">${esc(n)}</button>`).join('');
     const free = S.data.rows.filter(isFree).length;
     $('#libres').textContent = `Libres: ${free} de ${S.data.rows.length}`;
-    const mine = S.data.rows.filter(isMine);
-    const c = {}; mine.forEach((r) => { const e = canon('estado', val(r, 'estado')) || 'Sin marcar'; c[e] = (c[e] || 0) + 1; });
-    $('#stats').innerHTML = S.me
-      ? `<span>Mis clientes: <b>${mine.length}</b></span>` + ['Sin marcar', ...LISTS.estado].filter((e) => c[e]).map((e) => `<span>${e}: <b>${c[e]}</b></span>`).join('') + (S.viewKeys && S.viewKeys.length !== mine.length ? `<span>Mostrando: <b>${S.viewKeys.length}</b></span>` : '')
-      : '';
+    const total = S.data.rows.length, blanco = S.data.rows.filter((r) => !norm(rawVal(r, 'ejecutivo'))).length, mios = S.me ? S.data.rows.filter(isMine).length : 0;
+    const modes = [['todos', `Todos (${total})`], ['blanco', `En blanco (${blanco})`]];
+    if (S.me) modes.push(['mios', `Míos (${mios})`]);
+    if (S.lote.size) modes.push(['lote', `Lote tomado (${S.lote.size})`]);
+    $('#modes').innerHTML = '<span class="lab">Mostrar</span>' + modes.map(([m, t]) => `<button class="chip${S.mode === m ? ' on' : ''}" data-mode="${m}">${t}</button>`).join('');
+    $('#stats').innerHTML = S.viewKeys ? `<span>Mostrando <b>${S.viewKeys.length}</b> clientes</span>${S.me ? '' : '<span style="color:var(--warn)">Elige tu nombre para poder rellenar</span>'}` : '';
     const n = S.pending.size;
     $('#applybar').classList.toggle('hidden', !n);
     $('#pendTxt').textContent = `${n} cliente${n === 1 ? '' : 's'} con cambios sin aplicar`;
@@ -445,10 +469,12 @@
     const meta = ['venta', 'meses', 'ultimo', 'foco'].filter((f) => colOf(f) != null && rawVal(row, f) !== '')
       .map((f) => `${esc(S.data.headers[colOf(f) - S.data.firstCol])}: ${fmtCell(f, rawVal(row, f))}`).join(' · ');
     const canRelease = dirty && !norm(rawVal(row, 'ejecutivo'));
-    return `<div class="rc${dirty ? ' dirty' : (norm(rawVal(row, 'estado')) ? ' done' : '')}" data-key="${esc(row.key)}">
+    const locked = isLocked(row);
+    const who = norm(val(row, 'ejecutivo')) ? canon('ejecutivo', val(row, 'ejecutivo')) : '';
+    return `<div class="rc${locked ? ' locked' : ''}${dirty ? ' dirty' : (norm(rawVal(row, 'estado')) ? ' done' : '')}" data-key="${esc(row.key)}">
       <div class="rh"><button class="copy" data-copy="${esc(rawVal(row, 'id'))}" title="Clic para copiar">${esc(rawVal(row, 'id'))}</button>
         <span class="cli" title="${esc(rawVal(row, 'cliente'))}">${esc(rawVal(row, 'cliente'))}</span>
-        <span class="rn">fila ${row.r}</span>${canRelease ? '<button class="quit" data-release="1" title="Devolver a libres">soltar</button>' : ''}
+        <span class="rn">fila ${row.r}</span>${who ? `<span class="who${isNew(row, 'ejecutivo') ? ' new' : ''}">${esc(who)}</span>` : ''}${canRelease ? '<button class="quit" data-release="1" title="Devolver a libres">soltar</button>' : ''}
         ${meta ? `<span class="meta">${meta}</span>` : ''}</div>
       ${['estado', 'motivo', 'accion'].map((f) => colOf(f) == null ? '' : `<div class="f"><span class="lab">${LABELS[f]}</span><div class="chips">${chips(row, f, quick && f === 'estado')}</div></div>`).join('')}
       <div class="f2">
@@ -461,7 +487,7 @@
   function renderList() {
     const keys = S.viewKeys;
     if (!keys.length) {
-      $('#main').innerHTML = `<div class="empty">${S.data.rows.some(isMine) ? 'No hay clientes con estos filtros.' : 'Aún no tienes clientes. Pulsa <b>Tomar 40 clientes libres al azar</b>.'}</div>`;
+      $('#main').innerHTML = `<div class="empty">${S.data.rows.length ? 'No hay clientes con estos filtros.' : 'No hay clientes.'}</div>`;
       return;
     }
     const body = keys.slice(0, S.shown).map((k) => S.byKey.get(k)).filter(Boolean).map((r) => cardHTML(r, false)).join('');
@@ -485,6 +511,11 @@
     const row = S.byKey.get(key);
     if (el && row) el.outerHTML = cardHTML(row, S.view === 'rapida');
   }
+  function canEdit(row) {
+    if (!S.me) { toast('Primero elige tu nombre arriba', true); return false; }
+    if (isLocked(row)) { toast(`Este cliente ya es de ${ownerName(row)}`, true); return false; }
+    return true;
+  }
   function nav(dir) {
     const keys = S.viewKeys; let i = keys.indexOf(S.qKey);
     if (dir === 'pend') {
@@ -499,12 +530,13 @@
     $('#meChips').addEventListener('click', (e) => { const b = e.target.closest('[data-me]'); if (b) setMe(b.dataset.me); });
     main.addEventListener('click', (e) => {
       const t = e.target.closest('button'); if (!t) return;
-      if (t.dataset.copy != null) return copyText(t.dataset.copy);
+      if (t.dataset.copy != null) return copyText(t.dataset.copy, t);
       if (t.id === 'more') { S.shown += PAGE; return render(); }
       if (t.dataset.nav) return nav(t.dataset.nav === 'pend' ? 'pend' : Number(t.dataset.nav));
       const card = t.closest('[data-key]'); if (!card) return;
       const key = card.dataset.key, row = S.byKey.get(key);
       if (t.dataset.release) return release(key);
+      if ((t.dataset.f || t.dataset.date != null) && !canEdit(row)) return;
       if (t.dataset.f) { stage(key, t.dataset.f, canon(t.dataset.f, val(row, t.dataset.f)) === t.dataset.v ? '' : t.dataset.v); return updateCard(key); }
       if (t.dataset.date != null) { stage(key, 'fecha', t.dataset.date === '' ? '' : isoToSerial(todayISO(Number(t.dataset.date)))); return updateCard(key); }
     });
@@ -512,6 +544,7 @@
       const el = e.target, f = el.dataset.f; if (!f) return;
       const card = el.closest('[data-key]'); if (!card) return;
       const key = card.dataset.key;
+      if (!canEdit(S.byKey.get(key))) { el.value = f === 'fecha' ? isoToDMY(serialToISO(val(S.byKey.get(key), 'fecha'))) : val(S.byKey.get(key), f); return; }
       if (f === 'fecha') {
         const iso = parseFecha(el.value);
         if (iso === null) { toast('Fecha no válida. Escribe el día (7), día/mes (7/1) o día/mes/año.', true); el.value = isoToDMY(serialToISO(val(S.byKey.get(key), 'fecha'))); return; }
@@ -537,8 +570,8 @@
       const row = S.byKey.get(S.qKey);
       if (e.key === 'ArrowRight') { e.preventDefault(); nav(1); }
       else if (e.key === 'ArrowLeft') { e.preventDefault(); nav(-1); }
-      else if (/^[1-4]$/.test(e.key)) { const o = LISTS.estado[+e.key - 1]; stage(S.qKey, 'estado', canon('estado', val(row, 'estado')) === o ? '' : o); updateCard(S.qKey); }
-      else if (e.key === 'c' || e.key === 'C') copyText(String(rawVal(row, 'id')));
+      else if (/^[1-4]$/.test(e.key) && canEdit(row)) { const o = LISTS.estado[+e.key - 1]; stage(S.qKey, 'estado', canon('estado', val(row, 'estado')) === o ? '' : o); updateCard(S.qKey); }
+      else if (e.key === 'c' || e.key === 'C') copyText(String(rawVal(row, 'id')), document.querySelector('.rc .copy'));
     });
 
     const setView = (v) => { S.view = v; store.set('view2', v); $('#vLista').classList.toggle('on', v === 'lista'); $('#vRapida').classList.toggle('on', v === 'rapida'); $('#main').scrollTop = 0; render(); };
@@ -558,6 +591,7 @@
     $('#fQ').value = S.f.q || ''; $('#fEst').value = S.f.est || ''; $('#fFecha').value = S.f.fecha || '';
 
     $('#btnAsig').onclick = assign;
+    $('#modes').addEventListener('click', (e) => { const b = e.target.closest('[data-mode]'); if (b) setMode(b.dataset.mode); });
     $('#btnApply').onclick = applyAll;
     $('#btnDiscard').onclick = discard;
     $('#btnRefresh').onclick = () => reload(true);
