@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gestión de Clientes</title>
+  <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="seg" role="tablist">
+      <button id="vTabla" class="on" title="Lista igual que en Excel">Tabla</button>
+      <button id="vRapida" title="Un cliente a la vez, con botones grandes">Rápida</button>
+    </div>
+    <div class="tools">
+      <button id="btnRefresh" class="icon" title="Releer datos del Excel">⟳</button>
+      <button id="btnExpand" class="icon" title="Abrir en ventana grande">⤢</button>
+      <button id="btnValid" class="icon" title="Poner listas desplegables en el Excel">▾☰</button>
+    </div>
+  </header>
+
+  <section class="filters">
+    <input id="fQ" type="search" placeholder="Buscar Customer ID o cliente…">
+    <select id="fEje"><option value="">Todos los ejecutivos</option></select>
+    <select id="fEst"><option value="">Todos los estados</option><option value="__vacio">Sin marcar</option></select>
+    <select id="fFecha">
+      <option value="">Cualquier fecha</option>
+      <option value="vencidas">Acción vencida u hoy</option>
+      <option value="semana">Próximos 7 días</option>
+      <option value="sinfecha">Sin fecha</option>
+    </select>
+  </section>
+
+  <div class="stats" id="stats"></div>
+  <div id="banner" class="banner hidden"></div>
+
+  <main id="main"></main>
+
+  <div id="toast" class="toast"></div>
+  <script src="app.js"></script>
+</body>
+</html>
