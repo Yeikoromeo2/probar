@@ -145,7 +145,7 @@
         const act = wss.getActiveWorksheet(); act.load('name');
         await ctx.sync();
         const pref = store.get('sheet', null);
-        const names = [pref, act.name, ...wss.items.map((w) => w.name)].filter((n, i, a) => n && a.indexOf(n) === i && wss.items.some((w) => w.name === n));
+        const names = [act.name, pref, ...wss.items.map((w) => w.name)].filter((n, i, a) => n && a.indexOf(n) === i && wss.items.some((w) => w.name === n));
         for (const name of names) {
           const ws = wss.getItem(name);
           const ur = ws.getUsedRangeOrNullObject(true);
@@ -155,6 +155,10 @@
           const d = buildData(name, ur.values, ur.rowIndex, ur.columnIndex);
           if (d) {
             store.set('sheet', name);
+            if (!this.wbEvents) {
+              wss.onActivated.add(onSheetChanged);
+              this.wbEvents = true;
+            }
             if (this.registered !== name) {
               ws.onChanged.add(onSheetChanged);
               await ctx.sync();
@@ -577,8 +581,14 @@
 
   if (typeof Office !== 'undefined' && Office.onReady) {
     let done = false;
+    // Dentro de Excel nunca se pasa a la demo: se espera a que Excel responda
+    const embedded = window.parent !== window || /_host_Info=/i.test(location.search + location.hash);
     Office.onReady((info) => { if (!done) { done = true; start(!!info.host); } });
-    setTimeout(() => { if (!done) { done = true; start(false); } }, 4000);
+    if (embedded) {
+      setTimeout(() => { if (!done) $('#main').innerHTML = '<div class="empty">Conectando con Excel…</div>'; }, 800);
+    } else {
+      setTimeout(() => { if (!done) { done = true; start(false); } }, 4000);
+    }
   } else {
     document.addEventListener('DOMContentLoaded', () => start(false));
     if (document.readyState !== 'loading') start(false);
