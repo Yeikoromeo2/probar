@@ -30,6 +30,7 @@
     resultado: ['resultado'],
   };
   const PAGE = 100;
+  const VERSION = 'v9';
   const MODE = new URLSearchParams(location.search).get('mode') === 'dialog' ? 'dialog' : 'pane';
 
   // ---------------- Utilidades ----------------
@@ -601,6 +602,7 @@
     else banner('Vista de demostración (abierto fuera de Excel). Dentro de Excel trabaja con tu hoja.');
     const wide = () => document.body.classList.toggle('wide', window.innerWidth > 760);
     wide(); window.addEventListener('resize', wide);
+    const ver = document.getElementById('ver'); if (ver) ver.textContent = VERSION;
     bind();
     reload(false);
   }

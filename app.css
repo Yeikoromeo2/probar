@@ -100,3 +100,4 @@ input:focus,select:focus{outline:2px solid var(--focus);outline-offset:-1px}
 .rc.dirty .fillbtn{background:var(--pend);border-color:var(--pend)}
 .undo{border:0;background:none;color:var(--muted);text-decoration:underline;font-size:12px}
 .me{border-bottom:1px solid var(--line);padding-bottom:8px}
+.ver{font-size:10px;color:var(--muted);align-self:center;margin-left:2px}

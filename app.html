@@ -5,7 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Gestión de Clientes</title>
   <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
-  <link rel="stylesheet" href="app.css?v=8">
+  <script>
+    // Siempre carga la última versión (evita la caché de Excel)
+    window.__v = Date.now();
+    document.write('<link rel="stylesheet" href="app.css?t=' + window.__v + '">');
+  </script>
 </head>
 <body>
   <header class="bar">
@@ -16,6 +20,7 @@
     <div class="tools">
       <button id="btnRefresh" class="icon" title="Releer datos del Excel">⟳</button>
       <button id="btnExpand" class="icon" title="Abrir en ventana grande">⤢</button>
+      <span class="ver" id="ver"></span>
     </div>
   </header>
 
@@ -50,6 +55,6 @@
   <main id="main"></main>
 
   <div id="toast" class="toast"></div>
-  <script src="app.js?v=8"></script>
+  <script>document.write('<script src="app.js?t=' + window.__v + '"><\/script>');</script>
 </body>
 </html>
