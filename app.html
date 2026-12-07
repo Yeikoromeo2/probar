@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Gestión de Clientes</title>
   <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
-  <link rel="stylesheet" href="app.css?v=6">
+  <link rel="stylesheet" href="app.css?v=7">
 </head>
 <body>
   <header class="bar">
@@ -22,13 +22,6 @@
   <section class="me">
     <div class="lab">Soy</div>
     <div class="chips" id="meChips"></div>
-  </section>
-
-  <section class="assign">
-    <span>Tomar</span>
-    <input id="nAsig" type="number" min="1" max="500" value="40">
-    <button id="btnAsig" class="primary">clientes libres al azar</button>
-    <span class="muted" id="libres"></span>
   </section>
 
   <section class="modes" id="modes"></section>
@@ -49,13 +42,7 @@
 
   <main id="main"></main>
 
-  <footer class="applybar hidden" id="applybar">
-    <span id="pendTxt"></span>
-    <button id="btnDiscard">Descartar</button>
-    <button id="btnApply" class="primary">Rellenar</button>
-  </footer>
-
   <div id="toast" class="toast"></div>
-  <script src="app.js?v=6"></script>
+  <script src="app.js?v=7"></script>
 </body>
 </html>

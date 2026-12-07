@@ -1,8 +1,8 @@
 /* Complemento "Gestión de Clientes" para Excel (Office.js)
  * - Eliges tu nombre (marcador): todo lo que rellenes queda con ese ejecutivo.
- * - Los cambios se acumulan y solo se escriben en el Excel al pulsar "Aplicar".
+ * - Los cambios de cada cliente se escriben en el Excel al pulsar "Rellenar" en su recuadro.
  * - Los clientes que ya tienen otro ejecutivo no se muestran.
- * - "Tomar N clientes libres": elige al azar un bloque casi continuo de filas libres.
+ * - Cada recuadro tiene su botón "Rellenar" que escribe solo ese cliente.
  * - Modo ventana grande (?mode=dialog) y modo demo fuera de Excel.
  */
 (function () {
@@ -119,8 +119,8 @@
     me: store.get('me', ''),
     pending: new Map(),   // key -> {campo: valor (formato Excel)}
     qKey: null, shown: PAGE, pendingRender: false, applying: false,
-    mode: store.get('mode', 'todos'),   // todos | blanco | mios | lote
-    lote: new Set(store.get('lote', [])),
+    mode: ['todos', 'blanco', 'mios'].includes(store.get('mode', 'todos')) ? store.get('mode', 'todos') : 'todos',
+    busy: new Set(),
   };
   const colOf = (f) => S.data && S.data.cols[f];
   const rawVal = (row, f) => { const c = colOf(f); return c == null ? '' : row.v[c - S.data.firstCol]; };
@@ -295,7 +295,6 @@
   function matches(row) {
     if (S.mode === 'blanco' && norm(rawVal(row, 'ejecutivo'))) return false;
     if (S.mode === 'mios' && !isMine(row)) return false;
-    if (S.mode === 'lote' && !S.lote.has(row.key)) return false;
     const f = S.f;
     if (f.est) { const e = norm(val(row, 'estado')); if (f.est === '__vacio' ? e !== '' : e !== norm(f.est)) return false; }
     if (f.fecha) {
@@ -349,7 +348,7 @@
   // ---------------- Acciones ----------------
   function setMe(name) {
     if (S.pending.size && norm(name) !== norm(S.me)) {
-      toast('Rellena o descarta tus cambios antes de cambiar de nombre', true); return;
+      toast('Rellena o deshaz los recuadros pendientes antes de cambiar de nombre', true); return;
     }
     S.me = name; store.set('me', name);
     if (S.data) { if (S.mode === 'mios') recomputeView(); render(); }
@@ -358,64 +357,31 @@
     S.mode = m; store.set('mode', m);
     if (S.data) { recomputeView(); render(); $('#main').scrollTop = 0; }
   }
-  // Tomar clientes: se escribe tu nombre en el Excel en ese momento (reserva).
-  async function assign() {
-    if (!S.me) { toast('Primero elige tu nombre arriba', true); return; }
-    if (S.applying) return;
-    const n = Math.max(1, Math.min(500, parseInt($('#nAsig').value, 10) || 40));
-    const free = S.data.rows.filter(isFree);
-    if (!free.length) { toast('No quedan clientes libres', true); return; }
-    const k = Math.min(n, free.length);
-    const start = Math.floor(Math.random() * (free.length - k + 1));
-    const pick = free.slice(start, start + k);
-    const btn = $('#btnAsig'), label = btn.textContent;
-    S.applying = true; btn.disabled = true; btn.textContent = 'Registrando…';
+  // Rellenar un solo recuadro: escribe en el Excel solo los cambios de ese cliente
+  async function fillOne(key) {
+    const row = S.byKey.get(key), ch = S.pending.get(key);
+    if (!row || !ch || S.busy.has(key)) return;
+    S.busy.add(key); updateCard(key);
     try {
-      const res = await B.apply(S.data.sheet, pick.map((r) => ({ key: r.key, id: rawVal(r, 'id'), ch: { ejecutivo: S.me } })), S.me);
-      S.lote = new Set(res.done); store.set('lote', [...S.lote]);
-      let msg = `${res.done.length} clientes registrados con ${S.me} (filas ${pick[0].r} a ${pick[k - 1].r}).`;
-      if (res.taken.length) msg += ` ${res.taken.length} ya los había tomado otro ejecutivo.`;
-      toast(msg, res.taken.length > 0);
-    } catch (e) {
-      toast('No se pudo registrar: ' + (e.message || e), true);
-    } finally {
-      S.applying = false; btn.disabled = false; btn.textContent = label;
-    }
-    const d = await B.load().catch(() => null);
-    if (d) applyData(d);
-    setMode('lote');
-  }
-  function release(key) {
-    S.pending.delete(key); savePending();
-    S.viewKeys = S.viewKeys.filter((k) => k !== key);
-    render();
-  }
-  async function applyAll() {
-    if (!S.pending.size || S.applying) return;
-    const changes = [...S.pending].map(([key, ch]) => ({ key, id: rawVal(S.byKey.get(key), 'id'), ch }));
-    S.applying = true; $('#btnApply').disabled = true; $('#btnApply').textContent = 'Rellenando…';
-    try {
-      const res = await B.apply(S.data.sheet, changes, S.me);
-      res.done.forEach((k) => S.pending.delete(k));
-      const lost = new Set([...res.taken, ...res.missing].map(String));
-      for (const c of changes) if (lost.has(String(c.id))) S.pending.delete(c.key);
-      savePending();
-      let msg = `Guardado en el Excel: ${res.done.length} clientes.`;
-      if (res.taken.length) msg += ` ${res.taken.length} ya los tenía otro ejecutivo y se omitieron.`;
-      if (res.missing.length) msg += ` ${res.missing.length} no se encontraron (¿se borró o movió la fila?).`;
-      toast(msg, res.taken.length + res.missing.length > 0);
+      const res = await B.apply(S.data.sheet, [{ key, id: rawVal(row, 'id'), ch }], S.me);
+      if (res.done.includes(key)) {
+        for (const f in ch) { const c = colOf(f); if (c != null) row.v[c - S.data.firstCol] = ch[f]; }
+        S.pending.delete(key); savePending();
+        toast(`Rellenado: ${rawVal(row, 'id')}`);
+      } else if (res.taken.length) {
+        S.pending.delete(key); savePending();
+        toast('Este cliente ya lo tomó otro ejecutivo; no se rellenó', true);
+        const d = await B.load().catch(() => null); if (d) { S.busy.delete(key); applyData(d); return; }
+      } else toast('No se encontró la fila en el Excel (¿se borró o se movió?). Pulsa ⟳', true);
     } catch (e) {
       toast('No se guardó: ' + (e.message || e), true);
     } finally {
-      S.applying = false; $('#btnApply').disabled = false; $('#btnApply').textContent = 'Rellenar';
+      S.busy.delete(key);
     }
-    const d = await B.load().catch(() => null);
-    if (d) applyData(d); else render();
+    updateCard(key);
   }
-  function discard() {
-    if (!S.pending.size) return;
-    S.pending.clear(); savePending(); recomputeView(); render();
-    toast('Cambios descartados');
+  function undoOne(key) {
+    S.pending.delete(key); savePending(); updateCard(key);
   }
 
   // ---------------- Ventana grande ----------------
@@ -429,7 +395,7 @@
       dialog = res.value;
       dialog.addEventHandler(Office.EventType.DialogMessageReceived, onDialogMessage);
       dialog.addEventHandler(Office.EventType.DialogEventReceived, () => { dialog = null; banner(''); });
-      banner('Ventana grande abierta. Marca allí y pulsa Rellenar en esa ventana.');
+      banner('Ventana grande abierta. Lo que rellenes allí se guarda en el Excel.');
     });
   }
   function pushToDialog() {
@@ -461,17 +427,13 @@
   }
   function renderTop() {
     $('#meChips').innerHTML = LISTS.ejecutivo.map((n) => `<button class="chip${norm(n) === norm(S.me) ? ' on' : ''}" data-me="${esc(n)}">${esc(n)}</button>`).join('');
-    const free = S.data.rows.filter(isFree).length;
-    $('#libres').textContent = `Libres: ${free} de ${S.data.rows.length}`;
     const total = S.data.rows.length, blanco = S.data.rows.filter((r) => !norm(rawVal(r, 'ejecutivo'))).length, mios = S.me ? S.data.rows.filter(isMine).length : 0;
     const modes = [['todos', `Todos (${total})`], ['blanco', `En blanco (${blanco})`]];
     if (S.me) modes.push(['mios', `Míos (${mios})`]);
-    if (S.lote.size) modes.push(['lote', `Lote tomado (${S.lote.size})`]);
     $('#modes').innerHTML = '<span class="lab">Mostrar</span>' + modes.map(([m, t]) => `<button class="chip${S.mode === m ? ' on' : ''}" data-mode="${m}">${t}</button>`).join('');
     $('#stats').innerHTML = S.viewKeys ? `<span>Mostrando <b>${S.viewKeys.length}</b> clientes</span>${S.me ? '' : '<span style="color:var(--warn)">Elige tu nombre para poder rellenar</span>'}` : '';
     const n = S.pending.size;
-    $('#applybar').classList.toggle('hidden', !n);
-    $('#pendTxt').textContent = `${n} cliente${n === 1 ? '' : 's'} con cambios sin rellenar`;
+    if (n && S.viewKeys) $('#stats').insertAdjacentHTML('beforeend', `<span style="color:var(--pend)"><b>${n}</b> sin rellenar</span>`);
   }
   function chips(row, field, keys) {
     const cur = canon(field, val(row, field)), nw = isNew(row, field);
@@ -482,19 +444,20 @@
     const fIso = serialToISO(val(row, 'fecha'));
     const meta = ['venta', 'meses', 'ultimo', 'foco'].filter((f) => colOf(f) != null && rawVal(row, f) !== '')
       .map((f) => `${esc(S.data.headers[colOf(f) - S.data.firstCol])}: ${fmtCell(f, rawVal(row, f))}`).join(' · ');
-    const canRelease = dirty && !norm(rawVal(row, 'ejecutivo'));
+    const busy = S.busy.has(row.key);
     const locked = isLocked(row);
     const who = norm(val(row, 'ejecutivo')) ? canon('ejecutivo', val(row, 'ejecutivo')) : '';
     return `<div class="rc${locked ? ' locked' : ''}${dirty ? ' dirty' : (norm(rawVal(row, 'estado')) ? ' done' : '')}" data-key="${esc(row.key)}">
       <div class="rh"><button class="copy" data-copy="${esc(rawVal(row, 'id'))}" title="Clic para copiar">${esc(rawVal(row, 'id'))}</button>
         <span class="cli" title="${esc(rawVal(row, 'cliente'))}">${esc(rawVal(row, 'cliente'))}</span>
-        <span class="rn">fila ${row.r}</span>${who ? `<span class="who${isNew(row, 'ejecutivo') ? ' new' : ''}">${esc(who)}</span>` : ''}${canRelease ? '<button class="quit" data-release="1" title="Devolver a libres">soltar</button>' : ''}
+        <span class="rn">fila ${row.r}</span>${who ? `<span class="who${isNew(row, 'ejecutivo') ? ' new' : ''}">${esc(who)}</span>` : ''}
         ${meta ? `<span class="meta">${meta}</span>` : ''}</div>
       ${['estado', 'motivo', 'accion'].map((f) => colOf(f) == null ? '' : `<div class="f"><span class="lab">${LABELS[f]}</span><div class="chips">${chips(row, f, quick && f === 'estado')}</div></div>`).join('')}
       <div class="f2">
         ${colOf('fecha') != null ? `<input class="fecha${isNew(row, 'fecha') ? ' new' : ''}" data-f="fecha" value="${isoToDMY(fIso)}" placeholder="Fecha (ej. 7)" title="Escribe solo el día (7) o día/mes (7/1)" inputmode="numeric">` : ''}
         ${colOf('resultado') != null ? `<input class="${isNew(row, 'resultado') ? 'new' : ''}" data-f="resultado" value="${esc(val(row, 'resultado'))}" placeholder="Resultado / comentario">` : ''}
       </div>
+      ${locked ? '' : `<div class="fill">${dirty && !busy ? '<button class="undo" data-undo="1">Deshacer</button>' : ''}<button class="primary fillbtn" data-fill="1"${dirty && !busy ? '' : ' disabled'}>${busy ? 'Rellenando…' : (dirty ? 'Rellenar' : (norm(rawVal(row, 'estado')) ? '✓ Rellenado' : 'Rellenar'))}</button></div>`}
       ${quick ? `<div class="qdates"><button class="chip" data-date="0">Hoy</button><button class="chip" data-date="1">Mañana</button><button class="chip" data-date="3">+3 días</button><button class="chip" data-date="7">+7 días</button><button class="chip" data-date="">Quitar fecha</button></div>` : ''}
     </div>`;
   }
@@ -549,7 +512,8 @@
       if (t.dataset.nav) return nav(t.dataset.nav === 'pend' ? 'pend' : Number(t.dataset.nav));
       const card = t.closest('[data-key]'); if (!card) return;
       const key = card.dataset.key, row = S.byKey.get(key);
-      if (t.dataset.release) return release(key);
+      if (t.dataset.fill) return fillOne(key);
+      if (t.dataset.undo) return undoOne(key);
       if ((t.dataset.f || t.dataset.date != null) && !canEdit(row)) return;
       if (t.dataset.f) { stage(key, t.dataset.f, canon(t.dataset.f, val(row, t.dataset.f)) === t.dataset.v ? '' : t.dataset.v); return updateCard(key); }
       if (t.dataset.date != null) { stage(key, 'fecha', t.dataset.date === '' ? '' : isoToSerial(todayISO(Number(t.dataset.date)))); return updateCard(key); }
@@ -604,10 +568,7 @@
     $('#fEst').insertAdjacentHTML('beforeend', LISTS.estado.map((e) => `<option>${e}</option>`).join(''));
     $('#fQ').value = S.f.q || ''; $('#fEst').value = S.f.est || ''; $('#fFecha').value = S.f.fecha || '';
 
-    $('#btnAsig').onclick = assign;
     $('#modes').addEventListener('click', (e) => { const b = e.target.closest('[data-mode]'); if (b) setMode(b.dataset.mode); });
-    $('#btnApply').onclick = applyAll;
-    $('#btnDiscard').onclick = discard;
     $('#btnRefresh').onclick = () => reload(true);
     $('#btnExpand').onclick = openDialog;
   }

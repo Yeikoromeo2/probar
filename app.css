@@ -94,3 +94,9 @@ input:focus,select:focus{outline:2px solid var(--focus);outline-offset:-1px}
 .who.new{background:var(--pend-soft);color:var(--pend)}
 .copy{cursor:copy;user-select:all}
 .copy.copied{background:var(--accent);color:#fff;border-color:var(--accent);border-style:solid}
+.fill{display:flex;justify-content:flex-end;align-items:center;gap:8px;margin-top:8px}
+.fillbtn{padding:6px 18px;font-weight:600}
+.fillbtn:disabled{background:#eef1f4;border-color:var(--line);color:var(--muted);cursor:default;filter:none}
+.rc.dirty .fillbtn{background:var(--pend);border-color:var(--pend)}
+.undo{border:0;background:none;color:var(--muted);text-decoration:underline;font-size:12px}
+.me{border-bottom:1px solid var(--line);padding-bottom:8px}
