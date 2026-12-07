@@ -119,7 +119,8 @@
     me: store.get('me', ''),
     pending: new Map(),   // key -> {campo: valor (formato Excel)}
     qKey: null, shown: PAGE, pendingRender: false, applying: false,
-    mode: ['todos', 'blanco', 'mios'].includes(store.get('mode', 'todos')) ? store.get('mode', 'todos') : 'todos',
+    mode: ['todos', 'blanco', 'mios', 'lote'].includes(store.get('mode', 'todos')) ? store.get('mode', 'todos') : 'todos',
+    lote: new Set(store.get('lote', [])),
     busy: new Set(),
   };
   const colOf = (f) => S.data && S.data.cols[f];
@@ -295,6 +296,7 @@
   function matches(row) {
     if (S.mode === 'blanco' && norm(rawVal(row, 'ejecutivo'))) return false;
     if (S.mode === 'mios' && !isMine(row)) return false;
+    if (S.mode === 'lote' && !S.lote.has(row.key)) return false;
     const f = S.f;
     if (f.est) { const e = norm(val(row, 'estado')); if (f.est === '__vacio' ? e !== '' : e !== norm(f.est)) return false; }
     if (f.fecha) {
@@ -356,6 +358,20 @@
   function setMode(m) {
     S.mode = m; store.set('mode', m);
     if (S.data) { recomputeView(); render(); $('#main').scrollTop = 0; }
+  }
+  // Tomar clientes: solo arma una lista al azar para trabajar (no escribe nada en el Excel).
+  // Elige un bloque casi continuo de clientes libres. Si mientras trabajas otro
+  // ejecutivo rellena alguno, ese recuadro se ve con sus datos y queda bloqueado.
+  function assign() {
+    const n = Math.max(1, Math.min(500, parseInt($('#nAsig').value, 10) || 40));
+    const free = S.data.rows.filter((r) => !norm(rawVal(r, 'ejecutivo')));
+    if (!free.length) { toast('No quedan clientes libres', true); return; }
+    const k = Math.min(n, free.length);
+    const start = Math.floor(Math.random() * (free.length - k + 1));
+    const pick = free.slice(start, start + k);
+    S.lote = new Set(pick.map((r) => r.key)); store.set('lote', [...S.lote]);
+    setMode('lote');
+    toast(`Lista de ${k} clientes libres (filas ${pick[0].r} a ${pick[k - 1].r}). Rellena cada uno con su botón.`);
   }
   // Rellenar un solo recuadro: escribe en el Excel solo los cambios de ese cliente
   async function fillOne(key) {
@@ -427,9 +443,11 @@
   }
   function renderTop() {
     $('#meChips').innerHTML = LISTS.ejecutivo.map((n) => `<button class="chip${norm(n) === norm(S.me) ? ' on' : ''}" data-me="${esc(n)}">${esc(n)}</button>`).join('');
+    $('#libres').textContent = `Libres: ${S.data.rows.filter((r) => !norm(rawVal(r, 'ejecutivo'))).length}`;
     const total = S.data.rows.length, blanco = S.data.rows.filter((r) => !norm(rawVal(r, 'ejecutivo'))).length, mios = S.me ? S.data.rows.filter(isMine).length : 0;
     const modes = [['todos', `Todos (${total})`], ['blanco', `En blanco (${blanco})`]];
     if (S.me) modes.push(['mios', `Míos (${mios})`]);
+    if (S.lote.size) modes.push(['lote', `Mi lista al azar (${S.lote.size})`]);
     $('#modes').innerHTML = '<span class="lab">Mostrar</span>' + modes.map(([m, t]) => `<button class="chip${S.mode === m ? ' on' : ''}" data-mode="${m}">${t}</button>`).join('');
     $('#stats').innerHTML = S.viewKeys ? `<span>Mostrando <b>${S.viewKeys.length}</b> clientes</span>${S.me ? '' : '<span style="color:var(--warn)">Elige tu nombre para poder rellenar</span>'}` : '';
     const n = S.pending.size;
@@ -568,6 +586,7 @@
     $('#fEst').insertAdjacentHTML('beforeend', LISTS.estado.map((e) => `<option>${e}</option>`).join(''));
     $('#fQ').value = S.f.q || ''; $('#fEst').value = S.f.est || ''; $('#fFecha').value = S.f.fecha || '';
 
+    $('#btnAsig').onclick = assign;
     $('#modes').addEventListener('click', (e) => { const b = e.target.closest('[data-mode]'); if (b) setMode(b.dataset.mode); });
     $('#btnRefresh').onclick = () => reload(true);
     $('#btnExpand').onclick = openDialog;
